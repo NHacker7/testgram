@@ -1,0 +1,6 @@
+{
+  "name": "Couplegram",
+  "description": "Your private place to spend time together — a virtual world for two.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

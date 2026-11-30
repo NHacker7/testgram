@@ -1,0 +1,925 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection probe used on boot
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Core Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function coupleDoc(coupleId) {
+      return get(/databases/$(database)/documents/couples/$(coupleId));
+    }
+
+    function isCoupleMember(coupleId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/couples/$(coupleId))
+        && request.auth.uid in coupleDoc(coupleId).data.members;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.uid is string
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.coins is number
+        && data.coins >= 0
+        && data.coins <= 10000000
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 40))
+        && (!('birthday' in data) || (data.birthday is string && data.birthday.size() <= 20))
+        && (!('birthdayMonth' in data) || (data.birthdayMonth is number && data.birthdayMonth >= 1 && data.birthdayMonth <= 12))
+        && (!('birthdayDay' in data) || (data.birthdayDay is number && data.birthdayDay >= 1 && data.birthdayDay <= 31))
+        && (!('birthdayYear' in data) || (data.birthdayYear is number && data.birthdayYear >= 0 && data.birthdayYear <= 2100))
+        && (!('birthdayLabel' in data) || (data.birthdayLabel is string && data.birthdayLabel.size() <= 40))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 80))
+        && (!('relationshipStatus' in data) || (data.relationshipStatus is string && data.relationshipStatus.size() <= 40))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && (!('coupleId' in data) || (data.coupleId is string && data.coupleId.size() <= 128))
+        && (!('isPlus' in data) || data.isPlus is bool)
+        && (!('shareLocation' in data) || data.shareLocation is bool)
+        && (!('avatarConfig' in data) || data.avatarConfig is map)
+        && (!('notificationPrefs' in data) || data.notificationPrefs is map)
+        && (!('privacyPrefs' in data) || data.privacyPrefs is map)
+        && (!('savedStreaks' in data) || data.savedStreaks is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.code is string
+        && data.code.matches('^[0-9]{6}$')
+        && data.coupleId is string
+        && isValidId(data.coupleId)
+        && data.creatorId is string
+        && isValidId(data.creatorId)
+        && data.creatorName is string
+        && data.creatorName.size() >= 1
+        && data.creatorName.size() <= 60
+        && data.status in ['active', 'claimed', 'revoked']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCouple(data) {
+      return data.coupleId is string
+        && isValidId(data.coupleId)
+        && data.userA is string
+        && isValidId(data.userA)
+        && data.userB is string
+        && data.userB.size() <= 128
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && (!('pausedUids' in data) || (
+          data.pausedUids is list
+          && data.pausedUids.size() <= 2
+          && (data.pausedUids.size() == 0 || data.pausedUids[0] is string)
+        ))
+        && data.coupleName is string
+        && data.coupleName.size() >= 1
+        && data.coupleName.size() <= 80
+        && data.streakCount is number
+        && data.streakCount >= 0
+        && data.streakCount <= 100000
+        && data.coins is number
+        && data.coins >= 0
+        && data.coins <= 10000000
+        && (!('relationshipDate' in data) || (data.relationshipDate is string && data.relationshipDate.size() <= 20))
+        && (!('lastActivityDate' in data) || (data.lastActivityDate is string && data.lastActivityDate.size() <= 20))
+        && (!('totalHours' in data) || (data.totalHours is number && data.totalHours >= 0))
+        && (!('distanceKm' in data) || (data.distanceKm is number && data.distanceKm >= 0))
+        && (!('isPlus' in data) || data.isPlus is bool)
+        && (!('stats' in data) || data.stats is map)
+        && (!('nextMeeting' in data) || data.nextMeeting is map)
+        && (!('partnerA' in data) || data.partnerA is map)
+        && (!('partnerB' in data) || data.partnerB is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomState(data) {
+      return data.theme is string
+        && data.theme.size() >= 1
+        && data.theme.size() <= 32
+        && data.mode is string
+        && data.mode.size() >= 1
+        && data.mode.size() <= 32
+        && data.roomName is string
+        && data.roomName.size() >= 1
+        && data.roomName.size() <= 60
+        && (!('hostUserId' in data) || (data.hostUserId is string && data.hostUserId.size() <= 128))
+        && (!('wallpaper' in data) || (data.wallpaper is string && data.wallpaper.size() <= 32))
+        && (!('lighting' in data) || (data.lighting is string && data.lighting.size() <= 32))
+        && (!('ambientTrack' in data) || (data.ambientTrack is string && data.ambientTrack.size() <= 64))
+        && (!('furnitureIds' in data) || (data.furnitureIds is list && data.furnitureIds.size() <= 20))
+        && (!('timeAtmosphere' in data) || (data.timeAtmosphere is string && data.timeAtmosphere.size() <= 20))
+        && (!('decorations' in data) || (data.decorations is list && data.decorations.size() <= 20))
+        && (!('featuredPhotoUrl' in data) || (data.featuredPhotoUrl is string && data.featuredPhotoUrl.size() <= 500000))
+        && (!('featuredPhotoTitle' in data) || (data.featuredPhotoTitle is string && data.featuredPhotoTitle.size() <= 120))
+        && (!('qualityMode' in data) || (data.qualityMode is string && data.qualityMode.size() <= 16))
+        && (!('activeSession' in data) || data.activeSession is map)
+        && (!('mediaState' in data) || data.mediaState is map)
+        && (!('musicState' in data) || data.musicState is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPresence(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.online is bool
+        && data.inRoom is bool
+        && data.activeRoom is string
+        && data.activeRoom.size() <= 128
+        && data.currentMode is string
+        && data.currentMode.size() >= 1
+        && data.currentMode.size() <= 32
+        && data.lastSeen is number
+        && data.lastSeen >= 0
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallSession(data) {
+      return data.callId is string
+        && isValidId(data.callId)
+        && data.coupleId is string
+        && isValidId(data.coupleId)
+        && data.roomId is string
+        && isValidId(data.roomId)
+        && data.callerId is string
+        && isValidId(data.callerId)
+        && data.callerName is string
+        && data.callerName.size() >= 1
+        && data.callerName.size() <= 60
+        && (!('receiverId' in data) || (data.receiverId is string && data.receiverId.size() <= 128))
+        && data.status in ['idle', 'calling', 'ringing', 'accepted', 'connecting', 'connected', 'reconnecting', 'declined', 'ended']
+        && (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 20000))
+        && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 20000))
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallCandidate(data) {
+      return data.senderId is string
+        && isValidId(data.senderId)
+        && data.role in ['caller', 'callee']
+        && data.candidateJson is string
+        && data.candidateJson.size() >= 2
+        && data.candidateJson.size() <= 4000
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.senderId is string
+        && isValidId(data.senderId)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 60
+        && data.type in ['text', 'image', 'voice', 'gift', 'system']
+        && data.content is string
+        && data.content.size() <= 2000
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 500000))
+        && (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128))
+        && (!('replyPreview' in data) || (data.replyPreview is string && data.replyPreview.size() <= 200))
+        && (!('disappearing' in data) || data.disappearing is bool)
+        && (!('deleted' in data) || data.deleted is bool)
+        && (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 2))
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemory(data) {
+      return data.authorId is string
+        && isValidId(data.authorId)
+        && data.type in ['photo', 'video', 'note', 'date']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (!('caption' in data) || (data.caption is string && data.caption.size() <= 1000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 500000))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 40))
+        && (!('isFavorite' in data) || data.isFavorite is bool)
+        && data.memoryDate is string
+        && data.memoryDate.size() >= 4
+        && data.memoryDate.size() <= 20
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGame(data) {
+      return data.type is string
+        && data.type.size() >= 1
+        && data.type.size() <= 48
+        && data.status in ['active', 'finished']
+        && data.createdBy is string
+        && isValidId(data.createdBy)
+        && (!('turnUid' in data) || (data.turnUid is string && data.turnUid.size() <= 128))
+        && (!('winnerUid' in data) || (data.winnerUid is string && data.winnerUid.size() <= 128))
+        && data.state is map
+        && (!('scores' in data) || data.scores is map)
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyQuestion(data) {
+      return data.dateKey is string
+        && data.dateKey.size() >= 8
+        && data.dateKey.size() <= 12
+        && data.question is string
+        && data.question.size() >= 1
+        && data.question.size() <= 300
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 40
+        && (!('answerA' in data) || (data.answerA is string && data.answerA.size() <= 1000))
+        && (!('answerB' in data) || (data.answerB is string && data.answerB.size() <= 1000))
+        && data.revealed is bool
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLoveNote(data) {
+      return data.authorId is string
+        && isValidId(data.authorId)
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60))
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 2000
+        && data.noteType in ['text', 'photo', 'voice']
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 500000))
+        && data.unlockAt is string
+        && data.unlockAt.size() >= 4
+        && data.unlockAt.size() <= 40
+        && data.opened is bool
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlaylistTrack(data) {
+      return data.addedBy is string
+        && isValidId(data.addedBy)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.artist is string
+        && data.artist.size() >= 1
+        && data.artist.size() <= 80
+        && (!('mood' in data) || (data.mood is string && data.mood.size() <= 40))
+        && data.durationSec is number
+        && data.durationSec >= 10
+        && data.durationSec <= 7200
+        && data.synthPreset is string
+        && data.synthPreset.size() >= 1
+        && data.synthPreset.size() <= 40
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.reporterId is string
+        && isValidId(data.reporterId)
+        && data.reason is string
+        && data.reason.size() >= 1
+        && data.reason.size() <= 100
+        && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoomAction(data) {
+      return data.actionId is string
+        && isValidId(data.actionId)
+        && data.actionId.size() <= 64
+        && data.senderId is string
+        && isValidId(data.senderId)
+        && data.senderId == request.auth.uid
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 60
+        && data.actionType in [
+          'idle', 'wave', 'smile', 'heart', 'love', 'laugh', 'kiss',
+          'send_love', 'clap', 'high_five', 'dance', 'hug', 'celebrate',
+          'come_here', 'sit', 'stand'
+        ]
+        && data.timestamp is number
+        && data.timestamp >= 0
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWishlistItem(data) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 60
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 600))
+        && data.category in [
+          'Fashion', 'Electronics', 'Food', 'Travel', 'Beauty',
+          'Books', 'Gifts', 'Experiences', 'Dates', 'Other'
+        ]
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500000))
+        && (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 500))
+        && (!('priceText' in data) || (data.priceText is string && data.priceText.size() <= 32))
+        && (!('priceValue' in data) || (data.priceValue is number && data.priceValue >= 0))
+        && (!('isFavorite' in data) || data.isFavorite is bool)
+        && data.createdAtMs is number
+        && data.createdAtMs >= 0
+        && data.members is list
+        && data.members.size() >= 1
+        && data.members.size() <= 2
+        && data.members[0] is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateGiftPlan(data) {
+      return data.wishId is string
+        && isValidId(data.wishId)
+        && data.coupleId is string
+        && isValidId(data.coupleId)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.savedForLater is bool
+        && data.planned is bool
+        && (!('purchased' in data) || data.purchased is bool)
+        && (!('privateNote' in data) || (data.privateNote is string && data.privateNote.size() <= 1000))
+        && (!('reminderDate' in data) || (data.reminderDate is string && data.reminderDate.size() <= 20))
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Private User Profiles (PII Isolated to Owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isSignedIn()
+        && isValidUser(incoming())
+        && incoming().keys().hasAll(['uid', 'displayName', 'coins', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'uid', 'email', 'displayName', 'nickname', 'birthday',
+          'birthdayMonth', 'birthdayDay', 'birthdayYear', 'birthdayLabel',
+          'timezone', 'country', 'relationshipStatus', 'photoUrl', 'avatarConfig',
+          'coupleId', 'coins', 'isPlus', 'shareLocation', 'notificationPrefs',
+          'privacyPrefs', 'savedStreaks', 'createdAt', 'updatedAt'
+        ])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'nickname', 'birthday',
+          'birthdayMonth', 'birthdayDay', 'birthdayYear', 'birthdayLabel',
+          'timezone', 'country', 'relationshipStatus', 'photoUrl', 'avatarConfig',
+          'coupleId', 'coins', 'isPlus', 'shareLocation', 'notificationPrefs',
+          'privacyPrefs', 'savedStreaks', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // 1a. Strictly Private Gift Planning (Never readable by partner)
+      match /privateGiftPlans/{wishId} {
+        allow get: if isValidId(userId) && isValidId(wishId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(wishId)
+          && isOwner(userId)
+          && isValidPrivateGiftPlan(incoming())
+          && incoming().wishId == wishId
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll([
+            'wishId', 'coupleId', 'ownerId', 'savedForLater', 'planned', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'wishId', 'coupleId', 'ownerId', 'savedForLater', 'planned',
+            'purchased', 'privateNote', 'reminderDate', 'updatedAt'
+          ]);
+        allow update: if isValidId(userId)
+          && isValidId(wishId)
+          && isOwner(userId)
+          && isValidPrivateGiftPlan(incoming())
+          && incoming().wishId == existing().wishId
+          && incoming().coupleId == existing().coupleId
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'savedForLater', 'planned', 'purchased', 'privateNote', 'reminderDate', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(wishId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // 2. 6-Digit Pairing Invites (No list enumeration)
+    match /invites/{inviteCode} {
+      allow get: if isSignedIn() && inviteCode.matches('^[0-9]{6}$');
+      allow list: if false;
+      allow create: if isSignedIn()
+        && inviteCode.matches('^[0-9]{6}$')
+        && isValidInvite(incoming())
+        && incoming().code == inviteCode
+        && incoming().creatorId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().keys().hasAll(['code', 'coupleId', 'creatorId', 'creatorName', 'status', 'createdAt'])
+        && incoming().keys().hasOnly(['code', 'coupleId', 'creatorId', 'creatorName', 'status', 'createdAt'])
+        && exists(/databases/$(database)/documents/couples/$(incoming().coupleId));
+
+      allow update: if isSignedIn()
+        && inviteCode.matches('^[0-9]{6}$')
+        && isValidInvite(incoming())
+        && incoming().code == existing().code
+        && incoming().coupleId == existing().coupleId
+        && incoming().creatorId == existing().creatorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().status == 'active' && incoming().status == 'claimed' && incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+          || (existing().creatorId == request.auth.uid && incoming().status == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+        );
+
+      allow delete: if isSignedIn() && inviteCode.matches('^[0-9]{6}$') && existing().creatorId == request.auth.uid;
+    }
+
+    // 3. Couples (Master Source of Truth)
+    match /couples/{coupleId} {
+      allow get: if isValidId(coupleId) && isSignedIn() && request.auth.uid in existing().members;
+      allow list: if isSignedIn() && request.auth.uid in existing().members;
+
+      allow create: if isValidId(coupleId)
+        && isSignedIn()
+        && isValidCouple(incoming())
+        && incoming().coupleId == coupleId
+        && incoming().userA == request.auth.uid
+        && incoming().userB == ''
+        && incoming().members.size() == 1
+        && incoming().members[0] == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasAll(['coupleId', 'userA', 'userB', 'members', 'coupleName', 'streakCount', 'coins', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'coupleId', 'userA', 'userB', 'members', 'pausedUids', 'coupleName', 'relationshipDate',
+          'streakCount', 'lastActivityDate', 'coins', 'totalHours', 'distanceKm',
+          'isPlus', 'stats', 'nextMeeting', 'partnerA', 'partnerB', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isValidId(coupleId)
+        && isSignedIn()
+        && isValidCouple(incoming())
+        && incoming().coupleId == existing().coupleId
+        && incoming().userA == existing().userA
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Partner B joins couple (and optionally restores saved streak)
+          (
+            existing().userB == ''
+            && existing().members.size() == 1
+            && request.auth.uid != existing().userA
+            && incoming().userB == request.auth.uid
+            && incoming().members.size() == 2
+            && existing().userA in incoming().members
+            && request.auth.uid in incoming().members
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'userB', 'members', 'partnerB', 'streakCount', 'lastActivityDate', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Current member updates shared couple dashboard / stats / countdown / pausedUids
+          (
+            request.auth.uid in existing().members
+            && incoming().userB == existing().userB
+            && incoming().members == existing().members
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pausedUids', 'coupleName', 'relationshipDate', 'streakCount', 'lastActivityDate',
+              'coins', 'totalHours', 'distanceKm', 'isPlus', 'stats', 'nextMeeting',
+              'partnerA', 'partnerB', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(coupleId) && isSignedIn() && request.auth.uid in existing().members;
+
+      // 3a. Couple Room State
+      match /room/{roomDocId} {
+        allow get: if isValidId(coupleId) && isValidId(roomDocId) && isCoupleMember(coupleId);
+        allow list: if false;
+        allow create: if isValidId(coupleId)
+          && isValidId(roomDocId)
+          && isCoupleMember(coupleId)
+          && isValidRoomState(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll(['theme', 'mode', 'roomName', 'updatedAt'])
+          && incoming().keys().hasOnly([
+            'theme', 'mode', 'roomName', 'hostUserId', 'wallpaper', 'lighting',
+            'ambientTrack', 'furnitureIds', 'timeAtmosphere', 'decorations',
+            'featuredPhotoUrl', 'featuredPhotoTitle', 'qualityMode',
+            'activeSession', 'mediaState', 'musicState', 'updatedAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(roomDocId)
+          && isCoupleMember(coupleId)
+          && isValidRoomState(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'theme', 'mode', 'roomName', 'hostUserId', 'wallpaper', 'lighting',
+            'ambientTrack', 'furnitureIds', 'timeAtmosphere', 'decorations',
+            'featuredPhotoUrl', 'featuredPhotoTitle', 'qualityMode',
+            'activeSession', 'mediaState', 'musicState', 'updatedAt'
+          ]);
+        allow delete: if isValidId(coupleId) && isValidId(roomDocId) && isCoupleMember(coupleId);
+      }
+
+      // 3a-2. Real-Time Couple Member Presence
+      match /presence/{userId} {
+        allow get: if isValidId(coupleId) && isValidId(userId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(userId)
+          && isOwner(userId)
+          && isCoupleMember(coupleId)
+          && isValidPresence(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll(['uid', 'displayName', 'online', 'inRoom', 'activeRoom', 'currentMode', 'lastSeen', 'members', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'displayName', 'online', 'inRoom', 'activeRoom', 'currentMode', 'lastSeen', 'members', 'updatedAt']);
+        allow update: if isValidId(coupleId)
+          && isValidId(userId)
+          && isCoupleMember(coupleId)
+          && isValidPresence(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'online', 'inRoom', 'activeRoom', 'currentMode', 'lastSeen', 'members', 'updatedAt'
+            ]))
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']))
+          );
+        allow delete: if isValidId(coupleId) && isValidId(userId) && isOwner(userId) && isCoupleMember(coupleId);
+      }
+
+      // 3a-3. Real-Time WebRTC Call Signaling
+      match /calls/{callId} {
+        allow get: if isValidId(coupleId) && isValidId(callId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(callId)
+          && isCoupleMember(coupleId)
+          && isValidCallSession(incoming())
+          && incoming().coupleId == coupleId
+          && incoming().callerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll(['callId', 'coupleId', 'roomId', 'callerId', 'callerName', 'status', 'members', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly([
+            'callId', 'coupleId', 'roomId', 'callerId', 'callerName', 'receiverId',
+            'status', 'offerSdp', 'answerSdp', 'members', 'createdAt', 'updatedAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(callId)
+          && isCoupleMember(coupleId)
+          && isValidCallSession(incoming())
+          && incoming().callId == existing().callId
+          && incoming().coupleId == existing().coupleId
+          && incoming().callerId == existing().callerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'offerSdp', 'answerSdp', 'receiverId', 'members', 'updatedAt'
+          ]);
+        allow delete: if isValidId(coupleId) && isValidId(callId) && isCoupleMember(coupleId);
+
+        match /candidates/{candidateId} {
+          allow get: if isValidId(coupleId) && isValidId(callId) && isValidId(candidateId) && isCoupleMember(coupleId);
+          allow list: if isSignedIn() && request.auth.uid in existing().members;
+          allow create: if isValidId(coupleId)
+            && isValidId(callId)
+            && isValidId(candidateId)
+            && isCoupleMember(coupleId)
+            && isValidCallCandidate(incoming())
+            && incoming().senderId == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().keys().hasAll(['senderId', 'role', 'candidateJson', 'members', 'createdAt'])
+            && incoming().keys().hasOnly(['senderId', 'role', 'candidateJson', 'members', 'createdAt']);
+          allow update: if false;
+          allow delete: if isValidId(coupleId) && isValidId(callId) && isValidId(candidateId) && isCoupleMember(coupleId);
+        }
+      }
+
+      // 3b. Couple Chat Messages
+      match /messages/{messageId} {
+        allow get: if isValidId(coupleId) && isValidId(messageId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(messageId)
+          && isCoupleMember(coupleId)
+          && isValidMessage(incoming())
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().keys().hasAll(['senderId', 'senderName', 'type', 'content', 'members', 'createdAt'])
+          && incoming().keys().hasOnly([
+            'senderId', 'senderName', 'type', 'content', 'mediaUrl',
+            'replyToId', 'replyPreview', 'disappearing', 'deleted', 'readBy', 'members', 'createdAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(messageId)
+          && isCoupleMember(coupleId)
+          && isValidMessage(incoming())
+          && incoming().senderId == existing().senderId
+          && incoming().createdAt == existing().createdAt
+          && (
+            (existing().senderId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'content', 'readBy', 'members']))
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'members']))
+          );
+        allow delete: if isValidId(coupleId) && isValidId(messageId) && isCoupleMember(coupleId) && existing().senderId == request.auth.uid;
+      }
+
+      // 3c. Shared Memories & Gallery
+      match /memories/{memoryId} {
+        allow get: if isValidId(coupleId) && isValidId(memoryId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(memoryId)
+          && isCoupleMember(coupleId)
+          && isValidMemory(incoming())
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().keys().hasAll(['authorId', 'type', 'title', 'memoryDate', 'members', 'createdAt'])
+          && incoming().keys().hasOnly([
+            'authorId', 'type', 'title', 'caption', 'mediaUrl',
+            'category', 'isFavorite', 'memoryDate', 'members', 'createdAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(memoryId)
+          && isCoupleMember(coupleId)
+          && isValidMemory(incoming())
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'caption', 'title', 'category', 'members']);
+        allow delete: if isValidId(coupleId) && isValidId(memoryId) && isCoupleMember(coupleId);
+      }
+
+      // 3d. Synced Couple Games (Terminal state locked)
+      match /games/{gameId} {
+        allow get: if isValidId(coupleId) && isValidId(gameId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(gameId)
+          && isCoupleMember(coupleId)
+          && isValidGame(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll(['type', 'status', 'createdBy', 'state', 'members', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly([
+            'type', 'status', 'createdBy', 'turnUid', 'winnerUid',
+            'state', 'scores', 'members', 'createdAt', 'updatedAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(gameId)
+          && isCoupleMember(coupleId)
+          && existing().status == 'active'
+          && isValidGame(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'turnUid', 'winnerUid', 'state', 'scores', 'members', 'updatedAt'
+          ]);
+        allow delete: if isValidId(coupleId) && isValidId(gameId) && isCoupleMember(coupleId);
+      }
+
+      // 3e. Daily Couple Questions
+      match /dailyQuestions/{dateKey} {
+        allow get: if isValidId(coupleId) && isValidId(dateKey) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(dateKey)
+          && isCoupleMember(coupleId)
+          && isValidDailyQuestion(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll(['dateKey', 'question', 'category', 'revealed', 'members', 'updatedAt'])
+          && incoming().keys().hasOnly([
+            'dateKey', 'question', 'category', 'answerA', 'answerB', 'revealed', 'members', 'updatedAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(dateKey)
+          && isCoupleMember(coupleId)
+          && isValidDailyQuestion(incoming())
+          && incoming().dateKey == existing().dateKey
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['answerA', 'answerB', 'revealed', 'members', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // 3f. Scheduled Love Notes
+      match /loveNotes/{noteId} {
+        allow get: if isValidId(coupleId) && isValidId(noteId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(noteId)
+          && isCoupleMember(coupleId)
+          && isValidLoveNote(incoming())
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().keys().hasAll(['authorId', 'title', 'content', 'noteType', 'unlockAt', 'opened', 'members', 'createdAt'])
+          && incoming().keys().hasOnly([
+            'authorId', 'authorName', 'title', 'content', 'noteType',
+            'mediaUrl', 'unlockAt', 'opened', 'members', 'createdAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(noteId)
+          && isCoupleMember(coupleId)
+          && isValidLoveNote(incoming())
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['opened', 'members']);
+        allow delete: if isValidId(coupleId) && isValidId(noteId) && isCoupleMember(coupleId) && existing().authorId == request.auth.uid;
+      }
+
+      // 3g. Our Songs Shared Playlist
+      match /playlist/{trackId} {
+        allow get: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(trackId)
+          && isCoupleMember(coupleId)
+          && isValidPlaylistTrack(incoming())
+          && incoming().addedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().keys().hasAll(['addedBy', 'title', 'artist', 'durationSec', 'synthPreset', 'members', 'createdAt'])
+          && incoming().keys().hasOnly([
+            'addedBy', 'title', 'artist', 'mood', 'durationSec', 'synthPreset', 'members', 'createdAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(trackId)
+          && isCoupleMember(coupleId)
+          && isValidPlaylistTrack(incoming())
+          && incoming().addedBy == existing().addedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['members']);
+        allow delete: if isValidId(coupleId) && isValidId(trackId) && isCoupleMember(coupleId);
+      }
+
+      // 3h. Safety Reports
+      match /reports/{reportId} {
+        allow get: if isValidId(coupleId) && isValidId(reportId) && isCoupleMember(coupleId) && existing().reporterId == request.auth.uid;
+        allow list: if false;
+        allow create: if isValidId(coupleId)
+          && isValidId(reportId)
+          && isCoupleMember(coupleId)
+          && isValidReport(incoming())
+          && incoming().reporterId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().keys().hasAll(['reporterId', 'reason', 'createdAt'])
+          && incoming().keys().hasOnly(['reporterId', 'reason', 'details', 'createdAt']);
+        allow update, delete: if false;
+      }
+
+      // 3i. Live Interactive Room Actions (single rotating doc, no list scraping)
+      match /actions/{actionId} {
+        allow get: if isValidId(coupleId) && isValidId(actionId) && isCoupleMember(coupleId);
+        allow list: if false;
+        allow create: if isValidId(coupleId)
+          && isValidId(actionId)
+          && actionId == 'latest'
+          && isCoupleMember(coupleId)
+          && isValidRoomAction(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll(['actionId', 'senderId', 'senderName', 'actionType', 'timestamp', 'members', 'updatedAt'])
+          && incoming().keys().hasOnly(['actionId', 'senderId', 'senderName', 'actionType', 'timestamp', 'members', 'updatedAt']);
+        allow update: if isValidId(coupleId)
+          && isValidId(actionId)
+          && actionId == 'latest'
+          && isCoupleMember(coupleId)
+          && isValidRoomAction(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'actionId', 'senderId', 'senderName', 'actionType', 'timestamp', 'members', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // 3j. Couple Wishlist (Owner writes, connected partner reads in real time)
+      match /wishlist/{wishId} {
+        allow get: if isValidId(coupleId) && isValidId(wishId) && isCoupleMember(coupleId);
+        allow list: if isSignedIn() && request.auth.uid in existing().members;
+        allow create: if isValidId(coupleId)
+          && isValidId(wishId)
+          && isCoupleMember(coupleId)
+          && isValidWishlistItem(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().keys().hasAll([
+            'ownerId', 'ownerName', 'title', 'category', 'createdAtMs',
+            'members', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'ownerName', 'title', 'description', 'category',
+            'imageUrl', 'linkUrl', 'priceText', 'priceValue', 'isFavorite',
+            'createdAtMs', 'members', 'createdAt', 'updatedAt'
+          ]);
+        allow update: if isValidId(coupleId)
+          && isValidId(wishId)
+          && isCoupleMember(coupleId)
+          && existing().ownerId == request.auth.uid
+          && isValidWishlistItem(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'category', 'imageUrl', 'linkUrl',
+            'priceText', 'priceValue', 'isFavorite', 'members', 'updatedAt'
+          ]);
+        allow delete: if isValidId(coupleId)
+          && isValidId(wishId)
+          && isCoupleMember(coupleId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

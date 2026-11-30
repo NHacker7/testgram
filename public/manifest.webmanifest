@@ -1,0 +1,18 @@
+{
+  "name": "Couplegram",
+  "short_name": "Couplegram",
+  "description": "Your private place to spend time together.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07070b",
+  "theme_color": "#07070b",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/src/assets/images/couplegram_vinyl_cover_lofi_1795890812013.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}
