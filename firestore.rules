@@ -39,7 +39,11 @@ service cloud.firestore {
     function isCoupleMember(coupleId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/couples/$(coupleId))
-        && request.auth.uid in coupleDoc(coupleId).data.members;
+        && (
+          request.auth.uid in coupleDoc(coupleId).data.members
+          || coupleDoc(coupleId).data.userA == request.auth.uid
+          || coupleDoc(coupleId).data.userB == request.auth.uid
+        );
     }
 
     // --- Validation Blueprints ---
@@ -525,8 +529,8 @@ service cloud.firestore {
 
     // 3. Couples (Master Source of Truth)
     match /couples/{coupleId} {
-      allow get: if isValidId(coupleId) && isSignedIn() && request.auth.uid in existing().members;
-      allow list: if isSignedIn() && request.auth.uid in existing().members;
+      allow get: if isValidId(coupleId) && isSignedIn() && (request.auth.uid in existing().members || existing().userA == request.auth.uid || existing().userB == request.auth.uid || existing().userB == '');
+      allow list: if isSignedIn() && (request.auth.uid in existing().members || existing().userA == request.auth.uid || existing().userB == request.auth.uid || existing().userB == '');
 
       allow create: if isValidId(coupleId)
         && isSignedIn()
