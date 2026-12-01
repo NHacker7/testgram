@@ -228,6 +228,10 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
     initialPanel !== 'none' ? initialPanel : initialStartDate ? 'date' : 'none';
   const [dockExpanded, setDockExpanded] = useState(resolvedInitialPanel === 'none');
   const [activePanel, setActivePanel] = useState<ActivePanel>(resolvedInitialPanel);
+  const activePanelRef = useRef<ActivePanel>(resolvedInitialPanel);
+  useEffect(() => {
+    activePanelRef.current = activePanel;
+  }, [activePanel]);
   const [wishlistSubTab, setWishlistSubTab] = useState<'mine' | 'partner'>(initialWishlistTab);
   const [cameraPreset, setCameraPreset] = useState<'lounge' | 'avatars' | 'window' | 'cinema'>('lounge');
 
@@ -372,6 +376,11 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
   const [videoVolume, setVideoVolume] = useState(0.8);
   const [showSubtitles, setShowSubtitles] = useState(true);
   const [isFullscreenWatch, setIsFullscreenWatch] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadFileName, setUploadFileName] = useState('');
+  const [partnerUploadingVideo, setPartnerUploadingVideo] = useState<{ fileName: string; percent: number } | null>(null);
+  const [recentMediaList, setRecentMediaList] = useState<{ fileId: string; url: string; size: number; createdAt: number }[]>([]);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const watchContainerRef = useRef<HTMLDivElement | null>(null);
   const reelCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -490,6 +499,9 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
     };
 
     if (prevMode === null) {
+      if (roomState.mode === 'movie') {
+        applyModePanel('movie');
+      }
       return;
     }
 
@@ -534,14 +546,14 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
     if (typeof ms.durationSec === 'number') setVideoDuration(ms.durationSec);
     if (typeof ms.playbackRate === 'number') setPlaybackRate(ms.playbackRate);
 
-    if (ms.sourceType === 'local_file' && ms.controllerUserId !== profile.uid) {
+    if (ms.mediaUrl) {
+      setVideoUrl(ms.mediaUrl);
+      setWatchSourceType('url');
+      setPartnerLocalFileUnavailable(false);
+    } else if (ms.sourceType === 'local_file' && ms.controllerUserId !== profile.uid) {
       setPartnerLocalFileUnavailable(true);
     } else {
       setPartnerLocalFileUnavailable(false);
-    }
-
-    if (ms.sourceType === 'url' && ms.mediaUrl) {
-      setVideoUrl(ms.mediaUrl);
     }
 
     const elapsedSec =
@@ -552,6 +564,13 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
     setVideoTime(predictedTime);
     const shouldPlay = ms.playbackState === 'playing';
     setVideoPlaying(shouldPlay);
+
+    // Auto-open Watch drawer on partner's screen if playback is active
+    if (shouldPlay && ms.controllerUserId !== profile.uid && activePanelRef.current !== 'watch') {
+      openPanel('watch');
+      setCameraPreset('cinema');
+      onToast(`🎬 Playing "${ms.title || 'Movie'}" together with ${partnerName}`);
+    }
 
     if (videoElRef.current && ms.sourceType !== 'ambient_reel') {
       if (Math.abs(videoElRef.current.currentTime - predictedTime) > 1.2) {
@@ -564,7 +583,7 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
         videoElRef.current.pause();
       }
     }
-  }, [roomState?.mediaState, profile.uid]);
+  }, [roomState?.mediaState, profile.uid, partnerName]);
 
   // Authoritative Firestore Music Together sync (supports late-joiners)
   useEffect(() => {
@@ -602,30 +621,71 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
         const t = Number(evt.currentTime || 0);
         const rate = Number(evt.playbackRate || 1);
         const src = evt.sourceType as 'ambient_reel' | 'local_file' | 'url' | undefined;
+        const incomingUrl = typeof evt.mediaUrl === 'string' ? evt.mediaUrl : '';
+        const incomingTitle = typeof evt.title === 'string' ? evt.title : 'Movie';
+
+        if (action === 'uploading') {
+          const fn = String(evt.fileName || 'a video');
+          const p = Number(evt.percent || 0);
+          setPartnerUploadingVideo({ fileName: fn, percent: p });
+          if (activePanelRef.current !== 'watch') {
+            openPanel('watch');
+            setCameraPreset('cinema');
+          }
+          return;
+        }
+
+        if (action === 'upload_failed') {
+          setPartnerUploadingVideo(null);
+          onToast('Upload issue', `${evt.senderName || partnerName}'s video upload could not complete.`);
+          return;
+        }
+
+        setPartnerUploadingVideo(null);
+
         if (src) {
           setWatchSourceType(src);
-          if (src === 'local_file') {
-            setPartnerLocalFileUnavailable(true);
-          } else {
-            setPartnerLocalFileUnavailable(false);
-          }
+          setPartnerLocalFileUnavailable(false);
         }
-        if (typeof evt.mediaUrl === 'string' && evt.mediaUrl && src === 'url') {
-          setVideoUrl(evt.mediaUrl);
+
+        if (incomingUrl) {
+          setVideoUrl(incomingUrl);
+          setWatchSourceType('url');
+          setPartnerLocalFileUnavailable(false);
         }
+
         setPlaybackRate(rate);
-        if (videoElRef.current && (src || watchSourceType) !== 'ambient_reel') {
-          if (Math.abs(videoElRef.current.currentTime - t) > 1.2) {
+
+        if (action === 'play') {
+          setVideoPlaying(true);
+          setVideoTime(t);
+          if (activePanelRef.current !== 'watch') {
+            openPanel('watch');
+            setCameraPreset('cinema');
+          }
+          onToast(`🎬 ${evt.senderName || partnerName} started playing "${incomingTitle}" together! ❤️`);
+          if (videoElRef.current) {
+            if (Math.abs(videoElRef.current.currentTime - t) > 1.2) {
+              videoElRef.current.currentTime = t;
+            }
+            videoElRef.current.playbackRate = rate;
+            void videoElRef.current.play().catch(() => {});
+          }
+        } else if (action === 'pause') {
+          setVideoPlaying(false);
+          if (videoElRef.current) {
+            videoElRef.current.pause();
+          }
+        } else if (action === 'seek') {
+          setVideoTime(t);
+          if (videoElRef.current) {
             videoElRef.current.currentTime = t;
           }
-          videoElRef.current.playbackRate = rate;
-          if (action === 'play') void videoElRef.current.play().catch(() => {});
-          if (action === 'pause') videoElRef.current.pause();
         }
-        setVideoTime(t);
-        if (action === 'play') setVideoPlaying(true);
-        if (action === 'pause') setVideoPlaying(false);
-        if (typeof evt.reelIdx === 'number') setSelectedReelIdx(evt.reelIdx);
+
+        if (typeof evt.reelIdx === 'number') {
+          setSelectedReelIdx(evt.reelIdx);
+        }
       } else if (type === 'music:sync') {
         const idx = Number(evt.trackIdx ?? 0);
         const playing = Boolean(evt.isPlaying);
@@ -795,6 +855,17 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
         setNetworkQuality('poor');
       } else if (s === 'failed' || s === 'closed') {
         cleanupCallResources('idle');
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      const is = pc.iceConnectionState;
+      if (is === 'failed') {
+        try {
+          pc.restartIce();
+        } catch {
+          // Fallback cleanup if restart fails
+        }
       }
     };
 
@@ -1172,19 +1243,121 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
     }
   };
 
+  const refreshRecentMedia = async () => {
+    try {
+      const res = await fetch('/api/media/recent');
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; files?: { fileId: string; url: string; size: number; createdAt: number }[] };
+        if (Array.isArray(data.files)) {
+          setRecentMediaList(data.files);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (activePanel === 'watch') {
+      void refreshRecentMedia();
+    }
+  }, [activePanel]);
+
+  // Handle uploading local video to server so both partners can stream it simultaneously
+  const handleVideoFileUpload = (file: File) => {
+    if (!file) return;
+    if (file.size > 500 * 1024 * 1024) {
+      onToast('File too large', 'Please choose a video file under 500MB.');
+      return;
+    }
+
+    setUploadingVideo(true);
+    setUploadProgress(0);
+    setUploadFileName(file.name);
+    setPartnerLocalFileUnavailable(false);
+
+    // Notify partner immediately via WebSocket so their screen opens Watch Together!
+    realtimeClient.send({
+      type: 'media:sync',
+      action: 'uploading',
+      fileName: file.name,
+      percent: 0,
+    });
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/media/upload');
+    xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name));
+    xhr.setRequestHeader('content-type', file.type || 'video/mp4');
+
+    let lastProgressSend = 0;
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable) {
+        const percent = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+        setUploadProgress(percent);
+        const now = Date.now();
+        if (now - lastProgressSend > 250) {
+          lastProgressSend = now;
+          realtimeClient.send({
+            type: 'media:sync',
+            action: 'uploading',
+            fileName: file.name,
+            percent,
+          });
+        }
+      }
+    };
+
+    xhr.onload = () => {
+      setUploadingVideo(false);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const data = JSON.parse(xhr.responseText) as { ok?: boolean; url?: string; fileId?: string };
+          if (data.url) {
+            setUploadProgress(100);
+            setWatchSourceType('url');
+            setVideoUrl(data.url);
+            setVideoTime(0);
+            setPartnerLocalFileUnavailable(false);
+            void refreshRecentMedia();
+            onToast('🎬 Video uploaded & ready!', `Now streaming "${file.name}" to both of your screens.`);
+
+            // Broadcast play to both WebSocket and Firestore!
+            syncWatchAction('play', 0, 'url', undefined, data.url, file.name);
+            return;
+          }
+        } catch (err) {
+          console.error('Error parsing upload response:', err);
+        }
+      }
+      onToast('Upload failed', 'Server was unable to process video file.');
+      realtimeClient.send({ type: 'media:sync', action: 'upload_failed' });
+    };
+
+    xhr.onerror = () => {
+      setUploadingVideo(false);
+      onToast('Upload failed', 'Network connection issue while uploading video.');
+      realtimeClient.send({ type: 'media:sync', action: 'upload_failed' });
+    };
+
+    xhr.send(file);
+  };
+
   // --- Watch Together Controls ---
   const syncWatchAction = (
     action: 'play' | 'pause' | 'seek',
     timeOverride?: number,
     sourceOverride?: 'ambient_reel' | 'local_file' | 'url',
     reelIdxOverride?: number,
+    mediaUrlOverride?: string,
+    titleOverride?: string,
   ) => {
     const src = sourceOverride ?? watchSourceType;
     const rIdx = reelIdxOverride ?? selectedReelIdx;
     const t = timeOverride ?? videoTime;
     const reel = AMBIENT_CINEMA_REELS[rIdx % AMBIENT_CINEMA_REELS.length];
-    const mediaTitle = src === 'ambient_reel' ? reel.title : 'Shared Video';
-    const mediaId = src === 'ambient_reel' ? reel.id : 'custom_video';
+    const targetUrl = mediaUrlOverride !== undefined ? mediaUrlOverride : (src === 'url' ? videoUrl : '');
+    const mediaTitle = titleOverride ?? (src === 'ambient_reel' ? reel.title : (targetUrl ? 'Shared Movie' : 'Shared Video'));
+    const mediaId = src === 'ambient_reel' ? reel.id : (targetUrl ? 'custom_stream' : 'custom_video');
 
     if (action === 'play') {
       setVideoPlaying(true);
@@ -1204,7 +1377,8 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
       type: 'media:sync',
       action,
       sourceType: src,
-      mediaUrl: src === 'url' ? videoUrl : '',
+      mediaUrl: targetUrl,
+      title: mediaTitle,
       currentTime: t,
       playbackRate,
       reelIdx: rIdx,
@@ -1226,7 +1400,7 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
         mediaId,
         title: mediaTitle,
         sourceType: src,
-        mediaUrl: src === 'url' ? videoUrl.slice(0, 1000) : '',
+        mediaUrl: targetUrl.slice(0, 1000),
         reelIdx: rIdx,
         durationSec: src === 'ambient_reel' ? reel.durationSec : Math.round(videoDuration),
         playbackState: action === 'pause' ? 'paused' : 'playing',
@@ -1786,6 +1960,31 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
             className="absolute top-16 left-3 right-3 z-20 flex flex-col sm:flex-row sm:items-start justify-between gap-2 pointer-events-none"
           >
             <div className="flex flex-col gap-2 sm:max-w-md">
+              {videoPlaying && (
+                <div className="pointer-events-auto rounded-2xl bg-gradient-to-r from-[#14121e]/95 to-[#241228]/95 border border-[#d95f76]/60 px-4 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    <div>
+                      <p className="text-xs font-semibold text-white truncate">
+                        🎬 Movie Playing in Sync
+                      </p>
+                      <p className="text-[11px] text-[#f28da0] truncate">
+                        Tap to view Cinema screen together
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCameraPreset('cinema');
+                      openPanel('watch');
+                    }}
+                    className="min-h-[32px] px-3.5 rounded-xl bg-gradient-to-r from-[#d95f76] to-[#7a5af8] text-white text-xs font-semibold shadow-md shrink-0 hover:scale-105 transition-transform"
+                  >
+                    Open Cinema 🍿
+                  </button>
+                </div>
+              )}
               {!profile.avatarConfig?.customizedAt && !avatarNudgeDismissed && (
                 <div className="pointer-events-auto rounded-2xl bg-[#14121e]/95 border border-[#9d84d4]/40 px-4 py-2.5 flex items-center justify-between gap-3 shadow-xl">
                   <div className="min-w-0">
@@ -2134,7 +2333,7 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
                   <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-white/5">
                     {([
                       ['ambient_reel', 'Couplegram Reels'],
-                      ['local_file', 'Your Video File'],
+                      ['local_file', 'Upload Movie 🎬'],
                       ['url', 'Stream URL'],
                     ] as const).map(([key, label]) => (
                       <button
@@ -2150,24 +2349,64 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
                   </div>
 
                   {watchSourceType === 'local_file' && (
-                    <label className="min-h-[42px] px-4 rounded-xl bg-white/5 border border-white/10 text-xs flex items-center justify-center gap-2 cursor-pointer">
-                      <Upload className="w-4 h-4 text-[#f28da0]" />
-                      Choose your own MP4/WebM file
-                      <input
-                        type="file"
-                        accept="video/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) {
-                            setPartnerLocalFileUnavailable(false);
-                            setVideoUrl(URL.createObjectURL(f));
-                            setVideoTime(0);
-                            syncWatchAction('pause', 0, 'local_file');
-                          }
-                        }}
-                      />
-                    </label>
+                    <div className="space-y-3">
+                      <label className={`min-h-[46px] px-4 rounded-xl bg-gradient-to-r from-white/10 to-white/5 border border-white/20 hover:border-[#d95f76]/60 text-xs flex items-center justify-center gap-2.5 cursor-pointer transition-all shadow-sm ${uploadingVideo ? 'pointer-events-none opacity-60' : ''}`}>
+                        <Upload className={`w-4 h-4 text-[#f28da0] ${uploadingVideo ? 'animate-bounce' : ''}`} />
+                        <span className="font-semibold text-[#f5f2eb]">
+                          {uploadingVideo ? `Uploading & Streaming (${uploadProgress}%)...` : 'Choose Video File from Device (MP4 / WebM / MOV)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,video/*"
+                          className="hidden"
+                          disabled={uploadingVideo}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              handleVideoFileUpload(f);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <p className="text-[11px] text-[#9e9aa8] text-center">
+                        💡 Automatically uploads and streams directly to your partner&apos;s phone/app so you both watch simultaneously in real time.
+                      </p>
+
+                      {recentMediaList.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="text-[11px] font-semibold text-[#dcd6cb] flex items-center justify-between">
+                            <span>Recently Uploaded Together:</span>
+                            <button
+                              type="button"
+                              onClick={() => void refreshRecentMedia()}
+                              className="text-[10px] text-[#f28da0] hover:underline"
+                            >
+                              Refresh
+                            </button>
+                          </div>
+                          <div className="flex gap-2 overflow-x-auto pb-1">
+                            {recentMediaList.map((m) => (
+                              <button
+                                key={m.fileId}
+                                type="button"
+                                onClick={() => {
+                                  setVideoUrl(m.url);
+                                  setWatchSourceType('url');
+                                  setPartnerLocalFileUnavailable(false);
+                                  setVideoTime(0);
+                                  syncWatchAction('play', 0, 'url', undefined, m.url, m.fileId);
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-left shrink-0 text-xs text-[#dcd6cb] hover:text-white"
+                              >
+                                <div className="font-medium truncate max-w-[140px]">{m.fileId.split('_').slice(2).join('_') || m.fileId}</div>
+                                <div className="text-[10px] text-[#9e9aa8]">{(m.size / (1024 * 1024)).toFixed(1)} MB</div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {watchSourceType === 'url' && (
@@ -2209,7 +2448,43 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
 
                   {/* Player Viewport */}
                   <div className="relative rounded-2xl overflow-hidden bg-black aspect-video border border-white/10">
-                    {watchSourceType === 'ambient_reel' ? (
+                    {uploadingVideo ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-center p-6 space-y-3 bg-[#111118]">
+                        <div className="w-12 h-12 rounded-full bg-[#d95f76]/20 border border-[#d95f76]/40 flex items-center justify-center animate-pulse">
+                          <Upload className="w-6 h-6 text-[#f28da0]" />
+                        </div>
+                        <div className="text-xs font-semibold text-white">Uploading &amp; Syncing Movie...</div>
+                        <div className="text-[11px] text-[#9e9aa8] max-w-xs truncate">{uploadFileName}</div>
+                        <div className="w-48 bg-white/10 rounded-full h-2 overflow-hidden">
+                          <div
+                            className="bg-gradient-to-r from-[#d95f76] to-[#f28da0] h-full transition-all duration-200"
+                            style={{ width: `${uploadProgress}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-[#f28da0] font-mono">{uploadProgress}%</span>
+                      </div>
+                    ) : partnerUploadingVideo ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-center p-6 space-y-3 bg-[#111118]">
+                        <div className="w-12 h-12 rounded-full bg-[#7a5af8]/20 border border-[#7a5af8]/40 flex items-center justify-center animate-bounce">
+                          <Film className="w-6 h-6 text-[#a78bfa]" />
+                        </div>
+                        <div className="text-xs font-semibold text-white">
+                          {partnerName} is uploading a movie for you two! 🍿
+                        </div>
+                        <div className="text-[11px] text-[#a78bfa] max-w-xs truncate">
+                          &ldquo;{partnerUploadingVideo.fileName}&rdquo;
+                        </div>
+                        <div className="w-48 bg-white/10 rounded-full h-2 overflow-hidden">
+                          <div
+                            className="bg-gradient-to-r from-[#7a5af8] to-[#f28da0] h-full transition-all duration-200"
+                            style={{ width: `${partnerUploadingVideo.percent}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-[#9e9aa8]">
+                          {partnerUploadingVideo.percent}% &bull; Playback will start simultaneously on both screens
+                        </span>
+                      </div>
+                    ) : watchSourceType === 'ambient_reel' ? (
                       <canvas
                         ref={reelCanvasRef}
                         width={640}
@@ -2217,29 +2492,47 @@ export const CoupleRoom: React.FC<CoupleRoomProps> = ({
                         className="w-full h-full object-cover"
                       />
                     ) : videoUrl ? (
-                      <video
-                        ref={videoElRef}
-                        src={videoUrl}
-                        onTimeUpdate={() => {
-                          if (videoElRef.current) setVideoTime(videoElRef.current.currentTime);
-                        }}
-                        onLoadedMetadata={() => {
-                          if (videoElRef.current) setVideoDuration(videoElRef.current.duration || 100);
-                        }}
-                        className="w-full h-full object-contain"
-                      />
+                      <>
+                        <video
+                          ref={videoElRef}
+                          src={videoUrl}
+                          playsInline
+                          preload="auto"
+                          onTimeUpdate={() => {
+                            if (videoElRef.current) setVideoTime(videoElRef.current.currentTime);
+                          }}
+                          onLoadedMetadata={() => {
+                            if (videoElRef.current) setVideoDuration(videoElRef.current.duration || 100);
+                          }}
+                          onPlay={() => setVideoPlaying(true)}
+                          onPause={() => setVideoPlaying(false)}
+                          className="w-full h-full object-contain"
+                        />
+                        {videoPlaying && videoElRef.current?.paused && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void videoElRef.current?.play().catch(() => {});
+                            }}
+                            className="absolute inset-0 m-auto w-fit h-fit px-4 py-2.5 rounded-xl bg-[#d95f76] text-white text-xs font-semibold shadow-xl shadow-[#d95f76]/40 flex items-center gap-2 hover:scale-105 transition-transform"
+                          >
+                            <Play className="w-4 h-4 fill-white" /> Tap to Sync &amp; Play
+                          </button>
+                        )}
+                      </>
                     ) : partnerLocalFileUnavailable ? (
                       <div className="w-full h-full flex flex-col items-center justify-center text-center p-4 space-y-2 bg-[#12121a]">
                         <p className="text-xs font-semibold text-[#f28da0]">
-                          This video isn&apos;t available on your device/account.
+                          Movie stream initializing...
                         </p>
                         <p className="text-[11px] text-[#9e9aa8] max-w-xs">
-                          {partnerName} picked a local file from their device. Select the same file above, or switch to Couplegram Reels or a Stream URL.
+                          Connecting to the shared media stream with {partnerName}.
                         </p>
                       </div>
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-xs text-[#9e9aa8] p-4 text-center">
-                        Select your own video file or stream URL above to watch in sync.
+                      <div className="w-full h-full flex flex-col items-center justify-center text-xs text-[#9e9aa8] p-4 text-center space-y-2">
+                        <Film className="w-8 h-8 text-white/20" />
+                        <span>Upload your video file or select a Reel above to watch simultaneously.</span>
                       </div>
                     )}
 

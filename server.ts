@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -9,7 +10,14 @@ import { GoogleGenAI, Type } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+const uploadsDir = path.resolve(__dirname, 'public', 'uploads');
+try {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+} catch (err) {
+  console.warn('Failed to initialize uploads directory:', err);
+}
+
+const PORT = 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Initialize server-side Gemini AI client
@@ -87,6 +95,168 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'couplegram' });
+  });
+
+  // Media Upload Endpoint: Direct binary upload streaming from either partner to disk
+  app.post('/api/media/upload', (req, res) => {
+    try {
+      const rawHeaderName = req.headers['x-file-name'];
+      let originalName = 'video.mp4';
+      if (typeof rawHeaderName === 'string') {
+        try {
+          originalName = decodeURIComponent(rawHeaderName);
+        } catch {
+          originalName = rawHeaderName;
+        }
+      }
+
+      // Sanitize extension and basename
+      const ext = path.extname(originalName) || '.mp4';
+      const safeBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+      const fileId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeBase}${ext}`;
+      const filePath = path.join(uploadsDir, fileId);
+
+      const writeStream = fs.createWriteStream(filePath);
+
+      req.pipe(writeStream);
+
+      writeStream.on('finish', () => {
+        try {
+          const stats = fs.statSync(filePath);
+          const streamUrl = `/api/media/stream/${encodeURIComponent(fileId)}`;
+          return res.status(201).json({
+            ok: true,
+            fileId,
+            fileName: originalName,
+            size: stats.size,
+            url: streamUrl,
+          });
+        } catch (err) {
+          console.error('Error verifying uploaded media file:', err);
+          return res.status(500).json({ error: 'Failed to finalize media upload' });
+        }
+      });
+
+      writeStream.on('error', (err) => {
+        console.error('Upload stream write error:', err);
+        return res.status(500).json({ error: 'Failed to write media upload to server' });
+      });
+
+      req.on('error', (err) => {
+        console.error('Incoming media request error:', err);
+        try {
+          writeStream.destroy();
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        } catch {
+          // ignore cleanup errors
+        }
+      });
+    } catch (err) {
+      console.error('Upload endpoint error:', err);
+      return res.status(500).json({ error: 'Internal media upload error' });
+    }
+  });
+
+  // Media Streaming Endpoint: Supports HTTP 206 Partial Content Range requests for video players
+  app.get('/api/media/stream/:fileId', (req, res) => {
+    try {
+      const fileId = path.basename(req.params.fileId);
+      const filePath = path.join(uploadsDir, fileId);
+
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'Media file not found' });
+      }
+
+      const stat = fs.statSync(filePath);
+      const fileSize = stat.size;
+      const ext = path.extname(filePath).toLowerCase();
+
+      const mimeTypes: Record<string, string> = {
+        '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.mov': 'video/quicktime',
+        '.m4v': 'video/mp4',
+        '.ogv': 'video/ogg',
+        '.ogg': 'video/ogg',
+        '.mkv': 'video/x-matroska',
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.m4a': 'audio/mp4',
+      };
+      const contentType = mimeTypes[ext] || 'video/mp4';
+
+      const range = req.headers.range;
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+
+        if (isNaN(start) || start >= fileSize || (parts[1] && end >= fileSize) || start > end) {
+          res.status(416).set({
+            'Content-Range': `bytes */${fileSize}`,
+          }).end();
+          return;
+        }
+
+        const chunkSize = end - start + 1;
+        const fileStream = fs.createReadStream(filePath, { start, end });
+
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': chunkSize,
+          'Content-Type': contentType,
+        });
+
+        fileStream.pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Length': fileSize,
+          'Accept-Ranges': 'bytes',
+          'Content-Type': contentType,
+        });
+        fs.createReadStream(filePath).pipe(res);
+      }
+    } catch (err) {
+      console.error('Media streaming error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to stream media file' });
+      }
+    }
+  });
+
+  // Recent Shared Media Library for couple
+  app.get('/api/media/recent', (_req, res) => {
+    try {
+      if (!fs.existsSync(uploadsDir)) {
+        return res.json({ ok: true, files: [] });
+      }
+      const files = fs.readdirSync(uploadsDir);
+      const fileList = files
+        .filter((name) => !name.startsWith('.'))
+        .map((name) => {
+          try {
+            const p = path.join(uploadsDir, name);
+            const st = fs.statSync(p);
+            return {
+              fileId: name,
+              url: `/api/media/stream/${encodeURIComponent(name)}`,
+              size: st.size,
+              createdAt: st.mtimeMs,
+            };
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => (b?.createdAt ?? 0) - (a?.createdAt ?? 0))
+        .slice(0, 15);
+
+      return res.json({ ok: true, files: fileList });
+    } catch (err) {
+      console.error('Failed to list media files:', err);
+      return res.json({ ok: true, files: [] });
+    }
   });
 
   // WebRTC ICE configuration (STUN + optional server-side Twilio NTS or static TURN from env vars)
